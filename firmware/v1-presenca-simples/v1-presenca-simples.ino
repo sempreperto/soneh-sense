@@ -61,6 +61,9 @@ QueueHandle_t filaCsi;
 
 static uint8_t apMac[6];
 static volatile int lenAlvo = 0;
+static volatile uint32_t csiTotal = 0;   // diagnóstico: todos os CSI recebidos
+static volatile uint32_t csiDoAp = 0;    // diagnóstico: CSI vindos do roteador
+static volatile uint32_t csiAceitos = 0; // diagnóstico: CSI usados no cálculo
 
 // buffer circular da turbulência
 float buf[JANELA];
@@ -82,11 +85,15 @@ uint32_t pacotes = 0;
 
 // ---------- callback do CSI (roda na task do Wi-Fi: manter leve) ----------
 void csiCallback(void* ctx, wifi_csi_info_t* info) {
-  if (!info || !info->buf || info->len < 20) return;
+  if (!info || !info->buf) return;
+  csiTotal++;
   if (memcmp(info->mac, apMac, 6) != 0) return;      // só pacotes do roteador
+  csiDoAp++;
+  if (info->len < 20) return;
 
   if (lenAlvo == 0) lenAlvo = info->len;              // usa sempre o mesmo tipo de pacote
   if (info->len != lenAlvo) return;
+  csiAceitos++;
 
   const int8_t* b = info->buf;
   int n = info->len / 2;
@@ -213,7 +220,7 @@ void publicar(float score) {
 void setup() {
   Serial.begin(115200);
   delay(1500);
-  Serial.println("\n=== SONEH CSI Cozinha ===");
+  Serial.println("\n=== SONEH Sense v1.1 ===");
 
 #if USAR_ANTENA_EXTERNA
   // XIAO ESP32-C6: GPIO3 LOW liga a chave de RF, GPIO14 HIGH seleciona a antena externa
@@ -226,6 +233,13 @@ void setup() {
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);              // sem economia de energia: CSI constante
+  // Força Wi-Fi 4 (802.11 b/g/n): com Wi-Fi 6 o roteador responde em formato HE
+  // e o CSI HT20 configurado abaixo não é capturado.
+  esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
+  // Procura em todos os canais e conecta no ponto de acesso com sinal MAIS FORTE
+  // (o padrão conecta no primeiro que encontrar, mesmo que seja o mais longe).
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   Serial.print("[WiFi] conectando");
   while (WiFi.status() != WL_CONNECTED) { delay(300); Serial.print("."); }
@@ -251,6 +265,17 @@ void loop() {
 
   garantirMqtt();
   mqtt.loop();
+
+  // diagnóstico a cada 2 s: mostra se o CSI está chegando
+  static uint32_t ultimoDiag = 0;
+  if (millis() - ultimoDiag >= 2000) {
+    ultimoDiag = millis();
+    Serial.printf("[DIAG] csi_total=%lu csi_do_ap=%lu aceitos=%lu len=%d rssi=%d canal=%d %s\n",
+                  (unsigned long)csiTotal, (unsigned long)csiDoAp, (unsigned long)csiAceitos,
+                  lenAlvo, WiFi.RSSI(), WiFi.channel(),
+                  calibrando ? "(calibrando)" : "");
+    csiTotal = csiDoAp = csiAceitos = 0;
+  }
 
   // consome as amostras do CSI
   float turb;
