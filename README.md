@@ -25,12 +25,21 @@ Sensor de presença brasileiro que detecta movimento pela variação do sinal Wi
 ## Estrutura
 
 ```
-firmware/v1-presenca-simples/   firmware Arduino da primeira versão
+firmware/receptor/              firmware do sensor (mede o CSI, painel web, MQTT)
+firmware/transmissor/           firmware da placa parceira (envia pacotes ESP-NOW)
 integracoes/node-red/           fluxo de exemplo: acender a luz com o sensor
 docs/                           site (GitHub Pages) + diario.json
 ```
 
-## Firmware v1 — como usar
+## Firmware — como usar
+
+A partir da v2.0 o sensor usa **duas placas**: o receptor mede o sinal enviado pelo transmissor,
+do outro lado do cômodo. Assim a área sensível é só o espaço entre elas, e não o caminho
+inteiro até o roteador (que pode estar em outro andar). `MODO_PARCEIRO 0` volta ao modo de uma placa.
+
+O receptor tem um painel web: abra `http://<IP da placa>/` no celular para ver o score ao vivo,
+calibrar com contagem regressiva e ajustar a sensibilidade.
+
 
 1. Arduino IDE 2.x, placas **esp32 by Espressif 3.x**, placa **XIAO_ESP32C6**, *USB CDC On Boot: Enabled*.
 2. Biblioteca **PubSubClient**.

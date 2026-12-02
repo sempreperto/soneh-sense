@@ -1,5 +1,13 @@
 /*
-  SONEH Sense v1.2 - sensor de presença por Wi-Fi (CSI), firmware próprio
+  SONEH Sense v2.0 - RECEPTOR - sensor de presença por Wi-Fi (CSI), firmware próprio
+
+  Novidade da v2.0: MODO PARCEIRO
+    Em vez de medir o sinal do roteador (que fica longe, no andar de cima, e por isso
+    "enxerga" movimento no caminho todo até ele), o receptor mede o sinal de uma segunda
+    placa, o TRANSMISSOR (sketch soneh_sense_tx), colocada do outro lado da cozinha.
+    A área sensível passa a ser só a linha entre as duas placas.
+    O receptor descobre o transmissor sozinho; não precisa configurar MAC.
+    MODO_PARCEIRO 0 volta ao modo antigo (roteador).
   Placa: Seeed XIAO ESP32-C6
 
   Novidade da v1.2: PAINEL NO CELULAR
@@ -34,6 +42,7 @@
 #include "esp_wifi.h"
 #include "ping/ping_sock.h"
 #include "lwip/ip_addr.h"
+#include <esp_now.h>
 
 // ================== CONFIGURAÇÃO ==================
 const char* WIFI_SSID = "SEU_WIFI_2G";
@@ -59,6 +68,9 @@ const char* OTA_SENHA = "soneh123";      // troque se quiser
 
 #define USAR_ANTENA_EXTERNA 1        // 1 = antena U.FL da XIAO, 0 = antena interna
 
+#define MODO_PARCEIRO 1              // 1 = mede o sinal da placa transmissora | 0 = mede o roteador
+#define USAR_PROMISCUO 0             // mude para 1 só se o [DIAG] mostrar csi_do_alvo=0 com o TX ligado
+
 const uint32_t PING_INTERVALO_MS = 20;   // ~50 pacotes CSI por segundo
 const int      JANELA            = 50;   // amostras na variância móvel (~1 s)
 const uint32_t CALIBRACAO_MS     = 15000;// tempo de calibração (cozinha vazia!)
@@ -77,9 +89,12 @@ QueueHandle_t filaCsi;
 float FATOR_LIMIAR = FATOR_PADRAO;
 
 static uint8_t apMac[6];
+static uint8_t txMac[6];
+static volatile bool txConhecido = false;
+static volatile uint32_t ultimoTxMs = 0;
 static volatile int lenAlvo = 0;
 static volatile uint32_t csiTotal = 0;
-static volatile uint32_t csiDoAp = 0;
+static volatile uint32_t csiDoAp = 0;   // CSI vindos do alvo (roteador ou transmissor)
 static volatile uint32_t csiAceitos = 0;
 uint32_t pacotesPorSeg = 0;
 
@@ -109,7 +124,11 @@ uint32_t eventosMovimento = 0;
 void csiCallback(void* ctx, wifi_csi_info_t* info) {
   if (!info || !info->buf) return;
   csiTotal++;
+#if MODO_PARCEIRO
+  if (!txConhecido || memcmp(info->mac, txMac, 6) != 0) return;   // só pacotes do transmissor
+#else
   if (memcmp(info->mac, apMac, 6) != 0) return;      // só pacotes do roteador
+#endif
   csiDoAp++;
   if (info->len < 20) return;
   if (lenAlvo == 0) lenAlvo = info->len;              // usa sempre o mesmo tipo de pacote
@@ -133,6 +152,29 @@ void csiCallback(void* ctx, wifi_csi_info_t* info) {
   if (var < 0) var = 0;
   float turb = sqrtf(var) / media;                    // normalizado: ignora ganho do AGC
   xQueueSend(filaCsi, &turb, 0);
+}
+
+// ---------- ESP-NOW: descobre o transmissor ----------
+void aoReceberEspNow(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
+  if (len >= 5 && memcmp(data, "SONEH", 5) == 0) {
+    if (!txConhecido) {
+      memcpy(txMac, info->src_addr, 6);
+      txConhecido = true;
+      Serial.printf("[TX] transmissor encontrado: %02X:%02X:%02X:%02X:%02X:%02X\n",
+                    txMac[0], txMac[1], txMac[2], txMac[3], txMac[4], txMac[5]);
+    }
+    if (memcmp(info->src_addr, txMac, 6) == 0) ultimoTxMs = millis();
+  }
+}
+
+void iniciarEspNow() {
+  esp_err_t e = esp_now_init();
+  if (e == ESP_OK) e = esp_now_register_recv_cb(aoReceberEspNow);
+  Serial.printf("[TX] ESP-NOW %s, aguardando o transmissor no canal %d...\n",
+                esp_err_to_name(e), WiFi.channel());
+#if USAR_PROMISCUO
+  esp_wifi_set_promiscuous(true);
+#endif
 }
 
 // ---------- configuração do CSI ----------
@@ -272,6 +314,7 @@ small{color:#9FB0C8}
 <div class="lin">Sinal (RSSI)<b id="rssi">-</b></div>
 <div class="lin">Pacotes CSI/s<b id="pps">-</b></div>
 <div class="lin">Canal<b id="canal">-</b></div>
+<div class="lin">Transmissor<b id="tx">-</b></div>
 <div class="lin">Movimentos detectados<b id="ev">-</b></div>
 </div>
 <div class="card" style="display:flex;flex-direction:column;gap:10px">
@@ -300,7 +343,7 @@ else{e.className=s.movimento?'mov':'';e.textContent=s.movimento?'MOVIMENTO':'Par
 const est=s.contagem>0?'contagem':s.calibrando?'cal':s.movimento?'mov':'parado';
 if(est!==ultimo){if(est==='mov')log('movimento detectado');else if(est==='parado'&&ultimo==='mov')log('parado');else if(est==='parado'&&ultimo==='cal')log('calibração concluída');else if(est==='cal')log('calibrando');ultimo=est}
 $('score').textContent=s.score.toFixed(3);$('rssi').textContent=s.rssi+' dBm';$('pps').textContent=s.pps;
-$('canal').textContent=s.canal;$('ev').textContent=s.eventos;
+$('canal').textContent=s.canal;$('tx').textContent=s.modo==='parceiro'?(s.tx?'conectado':'aguardando…'):'roteador';$('ev').textContent=s.eventos;
 if(!arrastando){$('fator').value=s.fator;$('fv').textContent=s.fator.toFixed(1)}
 if(!s.calibrando&&!(s.contagem>0)){hist.push(s.score);if(hist.length>120)hist.shift();desenha()}
 }catch(e){$('estado').textContent='Sem conexão com a placa'}}
@@ -321,14 +364,16 @@ void rotaStatus() {
     int32_t r = (int32_t)(inicioCalib + CALIBRACAO_MS - agora);
     calRestante = r > 0 ? (r + 999) / 1000 : 0;
   }
-  char json[320];
+  char json[400];
   snprintf(json, sizeof(json),
     "{\"movimento\":%s,\"calibrando\":%s,\"contagem\":%d,\"cal_restante\":%d,"
     "\"score\":%.4f,\"fator\":%.2f,\"rssi\":%d,\"canal\":%d,\"pps\":%lu,"
-    "\"eventos\":%lu,\"uptime_s\":%lu}",
+    "\"eventos\":%lu,\"uptime_s\":%lu,\"modo\":\"%s\",\"tx\":%s}",
     movimento ? "true" : "false", calibrando ? "true" : "false", contagem, calRestante,
     ultimoScore, FATOR_LIMIAR, WiFi.RSSI(), WiFi.channel(), (unsigned long)pacotesPorSeg,
-    (unsigned long)eventosMovimento, (unsigned long)(agora / 1000));
+    (unsigned long)eventosMovimento, (unsigned long)(agora / 1000),
+    MODO_PARCEIRO ? "parceiro" : "roteador",
+    (txConhecido && agora - ultimoTxMs < 3000) ? "true" : "false");
   web.send(200, "application/json", json);
 }
 
@@ -372,7 +417,7 @@ void iniciarOta() {
 void setup() {
   Serial.begin(115200);
   delay(1500);
-  Serial.println("\n=== SONEH Sense v1.2 ===");
+  Serial.println("\n=== SONEH Sense v2.0 RECEPTOR ===");
 
 #if USAR_ANTENA_EXTERNA
   // XIAO ESP32-C6: GPIO3 LOW liga a chave de RF, GPIO14 HIGH seleciona a antena externa
@@ -441,7 +486,11 @@ void setup() {
   iniciarWeb();
   iniciarOta();
   if (!iniciarCsi()) Serial.println("[CSI] ERRO: CSI não habilitado neste core");
+#if MODO_PARCEIRO
+  iniciarEspNow();
+#else
   iniciarPing();
+#endif
   comecarCalibracao();
 }
 
@@ -466,7 +515,7 @@ void loop() {
   if (millis() - ultimoDiag >= 2000) {
     ultimoDiag = millis();
     pacotesPorSeg = csiAceitos / 2;
-    Serial.printf("[DIAG] csi_total=%lu csi_do_ap=%lu aceitos=%lu len=%d rssi=%d canal=%d %s\n",
+    Serial.printf("[DIAG] csi_total=%lu csi_do_alvo=%lu aceitos=%lu len=%d rssi=%d canal=%d %s\n",
                   (unsigned long)csiTotal, (unsigned long)csiDoAp, (unsigned long)csiAceitos,
                   lenAlvo, WiFi.RSSI(), WiFi.channel(), calibrando ? "(calibrando)" : "");
     csiTotal = csiDoAp = csiAceitos = 0;
