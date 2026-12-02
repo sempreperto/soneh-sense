@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SONEH Sense — presença sem câmera, só com Wi-Fi</title>
+<meta name="description" content="Sensor de presença brasileiro que detecta movimento pelo sinal Wi-Fi (CSI), com plaquinhas ESP32 e processamento local.">
+<meta property="og:title" content="SONEH Sense">
+<meta property="og:description" content="Presença sem câmera. Só com Wi-Fi. Diário de construção de um sensor brasileiro.">
+<meta property="og:image" content="img/2026-12-02-inventario.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0B1220;--bg2:#0E1627;--card:#121B2E;--line:#22314C;--txt:#E6EDF7;--mut:#B6C4D9;--acc:#3DDC97}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:Inter,system-ui,sans-serif;line-height:1.55}
+h1,h2,h3{font-family:'Space Grotesk',system-ui,sans-serif;margin:0}
+a{color:var(--acc)}a:hover{color:#7CF0BE}
+.wrap{max-width:1200px;margin:0 auto;padding:0 24px}
+header .wrap{display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between;padding-top:22px;padding-bottom:22px}
+.logo{display:flex;gap:10px;align-items:center;text-decoration:none;color:var(--txt);font:700 20px 'Space Grotesk',sans-serif}
+nav{display:flex;flex-wrap:wrap;gap:22px}nav a{color:var(--mut);text-decoration:none}
+section{padding:80px 0}.alt{background:var(--bg2);border-top:1px solid #1B2740;border-bottom:1px solid #1B2740}
+.hero{display:flex;flex-wrap:wrap;gap:48px;align-items:center}
+.hero>div{flex:1 1 420px;min-width:0}
+.pill{display:inline-block;border:1px solid #2A3A57;border-radius:999px;padding:6px 14px;font-size:13px;color:var(--mut)}
+h1{font-size:clamp(38px,6vw,60px);line-height:1.05;letter-spacing:-.02em;margin:20px 0}
+.lead{font-size:19px;color:var(--mut);max-width:560px}
+.btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}
+.btn{display:inline-flex;align-items:center;min-height:44px;padding:12px 22px;border-radius:10px;font-weight:600;text-decoration:none}
+.btn.p{background:var(--acc);color:var(--bg)}.btn.s{border:1px solid #2A3A57;color:var(--txt)}
+.panel{background:#111A2C;border:1px solid var(--line);border-radius:20px;padding:22px}
+h2{font-size:clamp(30px,4vw,40px);margin-bottom:28px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px}
+.card p{margin:8px 0 0;color:var(--mut)}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;margin-bottom:10px}
+.t-teste{background:#133A2C;color:#7CF0BE}.t-prox{background:#1A2B48;color:#9CC8FF}.t-pesq{background:#2A2340;color:#C9B8FF}
+.num{font-family:'Space Grotesk';color:var(--acc);font-weight:700}
+.diario{display:flex;flex-direction:column;gap:20px;max-width:860px}
+.entrada{display:grid;grid-template-columns:120px 1fr;gap:20px;border-top:1px solid var(--line);padding-top:20px}
+.entrada time{color:var(--mut);font-size:14px}
+.entrada img{width:100%;border-radius:12px;margin-top:14px;border:1px solid var(--line)}
+.entrada .tags span{font-size:12px;color:var(--mut);border:1px solid var(--line);border-radius:999px;padding:2px 10px;margin-right:6px}
+@media(max-width:600px){.entrada{grid-template-columns:1fr;gap:6px}}
+ul.ok{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:12px}
+ul.ok li::before{content:"✓  ";color:var(--acc);font-weight:700}
+ul.ok li.av::before{content:"!  ";color:#9FB0C8}
+footer{border-top:1px solid #1B2740;padding:28px 0;color:#9FB0C8;font-size:14px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<a class="logo" href="#"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#3DDC97" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0"/><path d="M5 12.5a10 10 0 0 1 14 0"/><path d="M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/></svg>SONEH <span style="color:var(--acc)">Sense</span></a>
+<nav><a href="#como">Como funciona</a><a href="#detecta">O que detecta</a><a href="#diario">Diário</a><a href="#roteiro">Roteiro</a></nav>
+</div></header>
+
+<section><div class="wrap hero">
+<div>
+<span class="pill">Projeto brasileiro · em desenvolvimento</span>
+<h1>Presença sem câmera.<br><span style="color:var(--acc)">Só com Wi-Fi.</span></h1>
+<p class="lead">O SONEH Sense lê como o sinal Wi-Fi muda quando alguém se move no ambiente. Sem microfone, sem imagem, sem nuvem: tudo processado em casa, em plaquinhas ESP32 do tamanho de um selo.</p>
+<div class="btns"><a class="btn p" href="#diario">Ver o diário</a><a class="btn s" href="https://github.com/sempreperto/soneh-sense">Código no GitHub</a></div>
+</div>
+<div class="panel">
+<svg viewBox="0 0 440 300" style="width:100%;height:auto" role="img" aria-label="Planta da cozinha com três sensores nos cantos, feixes de sinal entre eles e uma pessoa detectada perto da pia">
+<rect x="10" y="10" width="420" height="280" rx="14" fill="#0D1526" stroke="#2A3A57" stroke-width="2"/>
+<rect x="30" y="24" width="150" height="34" rx="6" fill="#16223A"/><text x="105" y="46" text-anchor="middle" fill="#9FB0C8" font-size="13" font-family="Inter">pia</text>
+<rect x="250" y="24" width="90" height="34" rx="6" fill="#16223A"/><text x="295" y="46" text-anchor="middle" fill="#9FB0C8" font-size="13" font-family="Inter">fogão</text>
+<rect x="250" y="190" width="130" height="70" rx="10" fill="#16223A"/><text x="315" y="230" text-anchor="middle" fill="#9FB0C8" font-size="13" font-family="Inter">mesa</text>
+<line x1="40" y1="270" x2="410" y2="80" stroke="#3DDC97" stroke-opacity=".35" stroke-width="2" stroke-dasharray="6 6"/>
+<line x1="40" y1="270" x2="200" y2="80" stroke="#3DDC97" stroke-opacity=".8" stroke-width="3"/>
+<line x1="200" y1="80" x2="410" y2="80" stroke="#3DDC97" stroke-opacity=".35" stroke-width="2" stroke-dasharray="6 6"/>
+<circle cx="40" cy="270" r="9" fill="#5AA9FF"/><circle cx="200" cy="80" r="9" fill="#5AA9FF"/><circle cx="410" cy="80" r="9" fill="#5AA9FF"/>
+<circle cx="120" cy="150" r="34" fill="#3DDC97" fill-opacity=".12"/><circle cx="120" cy="150" r="12" fill="#3DDC97"/>
+<text x="120" y="204" text-anchor="middle" fill="#E6EDF7" font-size="13" font-family="Inter">zona: pia</text>
+</svg>
+<p style="margin:10px 0 0;font-size:13px;color:#9FB0C8">Ilustração do objetivo da fase 2. Hoje o protótipo detecta movimento.</p>
+</div>
+</div></section>
+
+<section id="como" class="alt"><div class="wrap">
+<h2>Como funciona</h2>
+<div class="grid">
+<div class="card"><span class="num">01</span><h3>O sinal atravessa o ambiente</h3><p>Os sensores trocam pacotes Wi-Fi. Cada pacote carrega o CSI: como cada uma das dezenas de subportadoras chegou.</p></div>
+<div class="card"><span class="num">02</span><h3>O corpo muda o sinal</h3><p>Uma pessoa andando reflete e bloqueia parte das ondas. O SONEH Sense mede essa turbulência dezenas de vezes por segundo.</p></div>
+<div class="card"><span class="num">03</span><h3>A casa reage</h3><p>O evento sai por MQTT para a automação: acender a luz, avisar o celular, registrar no painel.</p></div>
+</div>
+</div></section>
+
+<section id="detecta"><div class="wrap">
+<h2>O que ele detecta</h2>
+<p style="color:var(--mut);margin:-12px 0 28px">Cada capacidade aparece com o estado real dela no projeto.</p>
+<div class="grid" id="status"></div>
+</div></section>
+
+<section class="alt"><div class="wrap hero">
+<div><h2>Privacidade de verdade</h2><p class="lead">O sensor não vê rostos nem ouve conversas. Ele só mede variações de rádio, e tudo fica na sua rede.</p></div>
+<div><ul class="ok">
+<li>Processamento local, sem nuvem obrigatória</li>
+<li>Câmera usada só para treinar o modelo, depois retirada</li>
+<li>Dados abertos em MQTT, para a sua própria automação</li>
+<li class="av" style="color:var(--mut)">Não é sistema de segurança certificado: detecta movimento, não garante que o cômodo está vazio</li>
+</ul></div>
+</div></section>
+
+<section id="diario"><div class="wrap">
+<h2>Diário de construção</h2>
+<div class="grid" id="equip" style="margin-bottom:40px"></div>
+<div class="diario" id="entradas"><p style="color:var(--mut)">Carregando…</p></div>
+</div></section>
+
+<section id="roteiro" class="alt"><div class="wrap">
+<h2>Roteiro</h2>
+<div class="grid">
+<div class="card" style="border-top:3px solid var(--acc)"><h3>Fase 1 · Núcleo</h3><p>Firmware próprio, calibração automática, luz da cozinha acendendo.</p></div>
+<div class="card"><h3>Fase 2 · Malha</h3><p>Três sensores ESP32-C6 trocando sinal e o mapa por zonas.</p></div>
+<div class="card"><h3>Fase 3 · Aprendizado</h3><p>Dataset rotulado por câmera, modelo para presença parada e contagem.</p></div>
+<div class="card"><h3>Fase 4 · Produto</h3><p>Sensor pronto para ligar na tomada, painel em português, Alexa e Matter.</p></div>
+</div>
+</div></section>
+
+<footer><div class="wrap">
+<span>SONEH Sense · um projeto <a href="https://soneh.com.br/">soneh.com.br</a></span>
+<span>Feito no Paraná · 2026</span>
+</div></footer>
+
+<script>
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cls={'Em teste':'t-teste','Próxima fase':'t-prox','Pesquisa':'t-pesq','Pronto':'t-teste'};
+const fmt=d=>{const[a,m,dd]=d.split('-');return `${dd}/${m}/${a}`};
+fetch('diario.json',{cache:'no-store'}).then(r=>r.json()).then(d=>{
+  document.getElementById('status').innerHTML=d.status.map(s=>`<div class="card"><span class="tag ${cls[s.estado]||'t-pesq'}">${esc(s.estado)}</span><h3>${esc(s.nome)}</h3><p>${esc(s.texto)}</p></div>`).join('');
+  document.getElementById('equip').innerHTML=d.equipamentos.map(e=>`<div class="card"><span class="num">${esc(e.qtd)}×</span><h3>${esc(e.nome)}</h3><p>${esc(e.papel)}</p></div>`).join('');
+  document.getElementById('entradas').innerHTML=d.entradas.map(e=>`<article class="entrada"><time datetime="${esc(e.data)}">${fmt(e.data)}</time><div><h3>${esc(e.titulo)}</h3><p style="margin:6px 0 10px;color:var(--mut)">${esc(e.texto)}</p><div class="tags">${(e.tags||[]).map(t=>`<span>${esc(t)}</span>`).join('')}</div>${e.foto?`<img src="${esc(e.foto)}" alt="${esc(e.titulo)}" loading="lazy">`:''}</div></article>`).join('');
+}).catch(()=>{document.getElementById('entradas').innerHTML='<p>Não foi possível carregar o diário.</p>'});
+</script>
+</body>
+</html>

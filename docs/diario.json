@@ -1,0 +1,33 @@
+{
+  "status": [
+    {"nome": "Movimento", "estado": "Em teste", "texto": "Alguém entrou ou está se mexendo no cômodo."},
+    {"nome": "Zona do cômodo", "estado": "Próxima fase", "texto": "Pia, fogão ou mesa, com três sensores formando uma malha."},
+    {"nome": "Pessoa parada", "estado": "Pesquisa", "texto": "Presença pela respiração, usando a fase do sinal."},
+    {"nome": "Contagem e postura", "estado": "Pesquisa", "texto": "Quantas pessoas, em pé ou sentadas, com modelo treinado na própria casa."}
+  ],
+  "equipamentos": [
+    {"qtd": 3, "nome": "Seeed XIAO ESP32-C6", "papel": "Sensores da malha (CSI do Wi-Fi 6)"},
+    {"qtd": 2, "nome": "Seeed XIAO ESP32-S3 Sense + câmera", "papel": "Rotular dados na fase de treino"}
+  ],
+  "entradas": [
+    {
+      "data": "2026-12-02",
+      "titulo": "Inventário do laboratório",
+      "texto": "Separados os equipamentos do projeto: três XIAO ESP32-C6, que vão formar a malha de sensores, e duas XIAO ESP32-S3 Sense com câmera, que vão filmar a cozinha de dois ângulos para rotular os dados de treino.",
+      "foto": "img/2026-12-02-inventario.jpg",
+      "tags": ["hardware"]
+    },
+    {
+      "data": "2026-12-02",
+      "titulo": "Firmware próprio v1 escrito",
+      "texto": "Primeira versão do firmware SONEH Sense: ping contínuo ao roteador, cálculo da turbulência das subportadoras, calibração automática de 15 s e publicação do estado por MQTT. Ainda não testado na placa.",
+      "tags": ["firmware"]
+    },
+    {
+      "data": "2026-12-01",
+      "titulo": "Primeiro contato com o CSI",
+      "texto": "Teste com a XIAO ESP32-C6 usando o projeto aberto ESPectre como referência: a placa captou o CSI com 56 subportadoras no canal 7, em 2,4 GHz. Foi a prova de que o hardware serve. A partir daqui, o código passa a ser próprio.",
+      "tags": ["pesquisa"]
+    }
+  ]
+}
