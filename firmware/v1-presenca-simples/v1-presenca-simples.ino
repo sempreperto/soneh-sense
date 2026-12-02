@@ -1,30 +1,35 @@
 /*
-  SONEH Sense v1 - sensor de presença por Wi-Fi (CSI), firmware próprio
-  Placa: Seeed XIAO ESP32-C6 (funciona também em ESP32/S3 com pequenos ajustes)
+  SONEH Sense v1.2 - sensor de presença por Wi-Fi (CSI), firmware próprio
+  Placa: Seeed XIAO ESP32-C6
+
+  Novidade da v1.2: PAINEL NO CELULAR
+    Abra no navegador do celular (mesma rede Wi-Fi):
+      http://<IP da placa>/        (o IP aparece no Serial e no tópico MQTT .../ip)
+      http://soneh-sense.local/    (funciona no iPhone e no PC; no Android, use o IP)
+    O painel mostra o score ao vivo, o estado, o sinal e tem os botões
+    "Calibrar" (com contagem regressiva para você sair da cozinha) e o ajuste de sensibilidade.
+    A sensibilidade escolhida fica salva na placa.
+
+  Atualização sem cabo (OTA): com a placa ligada na cozinha, no Arduino IDE
+    Tools > Port > "soneh-sense" (porta de rede). Senha: OTA_SENHA abaixo.
 
   Como compilar (Arduino IDE 2.x):
-    - Placas: "esp32 by Espressif" versão 3.x
-    - Placa: "XIAO_ESP32C6"
-    - Tools > USB CDC On Boot: Enabled (para ver o Serial)
+    - Placas: "esp32 by Espressif Systems" 3.x  |  Placa: XIAO_ESP32C6
+    - Tools > USB CDC On Boot: Enabled
     - Biblioteca: PubSubClient (Nick O'Leary)
 
-  Como funciona:
-    1. Conecta no Wi-Fi e faz ping no roteador a cada 20 ms (gera tráfego).
-    2. Cada resposta do roteador traz o CSI (amplitude de ~52 subportadoras).
-    3. Por pacote calcula a "turbulência" = desvio padrão / média das amplitudes.
-    4. Calcula a variância móvel da turbulência numa janela de ~1 s.
-    5. Nos primeiros 15 s (cozinha VAZIA) aprende o ruído e define o limiar.
-    6. Variância > limiar => "motion". Publica no MQTT em JSON:
-         {"state":"motion","score":1.85}   (score > 1 = acima do limiar)
-
   Tópicos MQTT:
-    soneh/cozinha/csi/motion   -> eventos de estado (JSON), a cada 500 ms
-    soneh/cozinha/csi/status   -> online/offline (retido, com Last Will)
-    soneh/cozinha/csi/cmd      -> envie "calibrar" para recalibrar
-                                  ou "fator:3.5" para mudar a sensibilidade
+    soneh/cozinha/csi/motion   -> {"state":"motion|idle","score":1.85} a cada 500 ms
+    soneh/cozinha/csi/status   -> online/offline (retido)
+    soneh/cozinha/csi/ip       -> IP da placa (retido)
+    soneh/cozinha/csi/cmd      -> "calibrar" ou "fator:3.5"
 */
 
 #include <WiFi.h>
+#include <WebServer.h>
+#include <ESPmDNS.h>
+#include <ArduinoOTA.h>
+#include <Preferences.h>
 #include <PubSubClient.h>
 #include "esp_wifi.h"
 #include "ping/ping_sock.h"
@@ -34,6 +39,10 @@
 const char* WIFI_SSID = "SEU_WIFI_2G";
 const char* WIFI_PASS = "SUA_SENHA_AQUI";
 
+// Para prender a placa num roteador específico da malha, copie aqui o BSSID
+// que aparece na lista [SCAN] do Serial Monitor. Deixe "" para automático.
+const char* BSSID_FIXO = "";         // exemplo: "AA:BB:CC:DD:EE:FF"
+
 const char* MQTT_HOST = "IP_DO_BROKER_MQTT";
 const uint16_t MQTT_PORT = 1883;
 const char* MQTT_USER = "";          // deixe "" se o Mosquitto não pede login
@@ -42,18 +51,18 @@ const char* MQTT_ID   = "soneh-csi-cozinha";
 
 const char* TOPICO_MOTION = "soneh/cozinha/csi/motion";
 const char* TOPICO_STATUS = "soneh/cozinha/csi/status";
+const char* TOPICO_IP     = "soneh/cozinha/csi/ip";
 const char* TOPICO_CMD    = "soneh/cozinha/csi/cmd";
 
-// Para prender a placa num roteador específico da malha (ex.: o de casa, não o da casa da mãe),
-// copie aqui o BSSID que aparece na lista [SCAN] do Serial Monitor. Deixe "" para automático.
-const char* BSSID_FIXO = "";         // exemplo: "AA:BB:CC:DD:EE:FF"
+const char* NOME_REDE = "soneh-sense";   // soneh-sense.local e nome do OTA
+const char* OTA_SENHA = "soneh123";      // troque se quiser
 
 #define USAR_ANTENA_EXTERNA 1        // 1 = antena U.FL da XIAO, 0 = antena interna
 
 const uint32_t PING_INTERVALO_MS = 20;   // ~50 pacotes CSI por segundo
 const int      JANELA            = 50;   // amostras na variância móvel (~1 s)
 const uint32_t CALIBRACAO_MS     = 15000;// tempo de calibração (cozinha vazia!)
-float          FATOR_LIMIAR      = 3.0;  // limiar = média + FATOR * desvio (maior = menos sensível)
+const float    FATOR_PADRAO      = 3.0;  // limiar = média + FATOR * desvio (maior = menos sensível)
 const float    LIMIAR_MINIMO     = 1e-6; // evita limiar zero
 const uint32_t SEGURA_MS         = 2000; // mantém "motion" por no mínimo 2 s
 const uint32_t PUBLICA_MS        = 500;  // intervalo de publicação
@@ -61,13 +70,18 @@ const uint32_t PUBLICA_MS        = 500;  // intervalo de publicação
 
 WiFiClient wifiClient;
 PubSubClient mqtt(wifiClient);
+WebServer web(80);
+Preferences prefs;
 QueueHandle_t filaCsi;
+
+float FATOR_LIMIAR = FATOR_PADRAO;
 
 static uint8_t apMac[6];
 static volatile int lenAlvo = 0;
-static volatile uint32_t csiTotal = 0;   // diagnóstico: todos os CSI recebidos
-static volatile uint32_t csiDoAp = 0;    // diagnóstico: CSI vindos do roteador
-static volatile uint32_t csiAceitos = 0; // diagnóstico: CSI usados no cálculo
+static volatile uint32_t csiTotal = 0;
+static volatile uint32_t csiDoAp = 0;
+static volatile uint32_t csiAceitos = 0;
+uint32_t pacotesPorSeg = 0;
 
 // buffer circular da turbulência
 float buf[JANELA];
@@ -78,14 +92,18 @@ bool calibrando = true;
 uint32_t inicioCalib = 0;
 double calSoma = 0, calSoma2 = 0;
 uint32_t calN = 0;
+double calMedia = 0, calDesvio = 0;
 float limiar = 0;
+uint32_t calibAgendadaPara = 0;     // 0 = nenhuma contagem regressiva
 
 // estado
 bool movimento = false;
 uint32_t ultimoMovimento = 0;
 uint32_t ultimaPublicacao = 0;
 float ultimaVariancia = 0;
+float ultimoScore = 0;
 uint32_t pacotes = 0;
+uint32_t eventosMovimento = 0;
 
 // ---------- callback do CSI (roda na task do Wi-Fi: manter leve) ----------
 void csiCallback(void* ctx, wifi_csi_info_t* info) {
@@ -94,7 +112,6 @@ void csiCallback(void* ctx, wifi_csi_info_t* info) {
   if (memcmp(info->mac, apMac, 6) != 0) return;      // só pacotes do roteador
   csiDoAp++;
   if (info->len < 20) return;
-
   if (lenAlvo == 0) lenAlvo = info->len;              // usa sempre o mesmo tipo de pacote
   if (info->len != lenAlvo) return;
   csiAceitos++;
@@ -148,7 +165,7 @@ bool iniciarCsi() {
   return e1 == ESP_OK && e2 == ESP_OK && e3 == ESP_OK;
 }
 
-// ---------- ping contínuo no roteador (gera tráfego para o CSI) ----------
+// ---------- ping contínuo no gateway (gera tráfego para o CSI) ----------
 esp_ping_handle_t pingHandle = NULL;
 void iniciarPing() {
   esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
@@ -161,14 +178,16 @@ void iniciarPing() {
   if (esp_ping_new_session(&cfg, &cbs, &pingHandle) == ESP_OK) {
     esp_ping_start(pingHandle);
     Serial.printf("[PING] gateway %s a cada %lu ms\n",
-                  WiFi.gatewayIP().toString().c_str(), PING_INTERVALO_MS);
+                  WiFi.gatewayIP().toString().c_str(), (unsigned long)PING_INTERVALO_MS);
   } else {
     Serial.println("[PING] falhou ao criar sessão");
   }
 }
 
+// ---------- calibração ----------
 void comecarCalibracao() {
   calibrando = true;
+  calibAgendadaPara = 0;
   inicioCalib = millis();
   calSoma = calSoma2 = 0;
   calN = 0;
@@ -176,24 +195,25 @@ void comecarCalibracao() {
   Serial.println("[CAL] calibrando... deixe a cozinha VAZIA e parada");
 }
 
+void recalcularLimiar() {
+  limiar = fmax(LIMIAR_MINIMO, calMedia + FATOR_LIMIAR * calDesvio);
+}
+
+void definirFator(float f) {
+  if (f < 0.5 || f > 50) return;
+  FATOR_LIMIAR = f;
+  prefs.putFloat("fator", f);
+  if (calN) recalcularLimiar();
+  Serial.printf("[CFG] fator=%.2f limiar=%.8f\n", FATOR_LIMIAR, limiar);
+}
+
 // ---------- MQTT ----------
 void aoReceberMqtt(char* topic, byte* payload, unsigned int len) {
   String msg;
   for (unsigned int i = 0; i < len; i++) msg += (char)payload[i];
   msg.trim();
-  if (msg == "calibrar") {
-    comecarCalibracao();
-  } else if (msg.startsWith("fator:")) {
-    float f = msg.substring(6).toFloat();
-    if (f > 0.5 && f < 50) {
-      // recalcula limiar mantendo a calibração
-      double media = calN ? calSoma / calN : 0;
-      double desvio = calN ? sqrt(fmax(0.0, calSoma2 / calN - media * media)) : 0;
-      FATOR_LIMIAR = f;
-      limiar = fmax(LIMIAR_MINIMO, media + FATOR_LIMIAR * desvio);
-      Serial.printf("[CMD] fator=%.2f limiar=%.8f\n", FATOR_LIMIAR, limiar);
-    }
-  }
+  if (msg == "calibrar") comecarCalibracao();
+  else if (msg.startsWith("fator:")) definirFator(msg.substring(6).toFloat());
 }
 
 void garantirMqtt() {
@@ -205,6 +225,7 @@ void garantirMqtt() {
     : mqtt.connect(MQTT_ID, TOPICO_STATUS, 1, true, "offline");
   if (ok) {
     mqtt.publish(TOPICO_STATUS, "online", true);
+    mqtt.publish(TOPICO_IP, WiFi.localIP().toString().c_str(), true);
     mqtt.subscribe(TOPICO_CMD);
     Serial.println("[MQTT] conectado");
   } else {
@@ -220,11 +241,138 @@ void publicar(float score) {
   mqtt.publish(TOPICO_MOTION, json);
 }
 
+// ---------- painel web (celular) ----------
+const char PAGINA[] PROGMEM = R"HTML(<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SONEH Sense</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0B1220;color:#E6EDF7;font-family:system-ui,sans-serif}
+main{max-width:520px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:14px}
+h1{margin:4px 0;font-size:22px}h1 span{color:#3DDC97}
+.card{background:#121B2E;border:1px solid #22314C;border-radius:16px;padding:16px}
+#estado{font-size:34px;font-weight:700;text-align:center;padding:22px;border-radius:16px;background:#1A2438;transition:.2s}
+#estado.mov{background:#3DDC97;color:#0B1220}
+#estado.cal{background:#5AA9FF;color:#0B1220;font-size:24px}
+.lin{display:flex;justify-content:space-between;color:#B6C4D9;font-size:15px;margin:4px 0}
+.lin b{color:#E6EDF7}
+canvas{width:100%;height:160px;display:block}
+button{width:100%;min-height:52px;border:0;border-radius:12px;font-size:17px;font-weight:600;background:#3DDC97;color:#0B1220}
+button.s{background:#22314C;color:#E6EDF7}
+input[type=range]{width:100%;height:36px}
+#log{font-size:14px;color:#B6C4D9;max-height:180px;overflow:auto}
+small{color:#9FB0C8}
+</style></head><body><main>
+<h1>SONEH <span>Sense</span></h1>
+<div id="estado">…</div>
+<div class="card"><canvas id="g" width="480" height="160"></canvas>
+<small>Linha tracejada = limiar. Acima dela é movimento.</small></div>
+<div class="card">
+<div class="lin">Score<b id="score">-</b></div>
+<div class="lin">Sinal (RSSI)<b id="rssi">-</b></div>
+<div class="lin">Pacotes CSI/s<b id="pps">-</b></div>
+<div class="lin">Canal<b id="canal">-</b></div>
+<div class="lin">Movimentos detectados<b id="ev">-</b></div>
+</div>
+<div class="card" style="display:flex;flex-direction:column;gap:10px">
+<button id="bcal">Calibrar (10 s para sair)</button>
+<button id="bagora" class="s">Calibrar agora</button>
+<small>Na calibração a cozinha precisa estar vazia e parada por 15 s.</small>
+</div>
+<div class="card">
+<div class="lin">Sensibilidade<b id="fv">-</b></div>
+<input type="range" id="fator" min="1" max="10" step="0.5">
+<small>Para a esquerda = mais sensível. Para a direita = menos disparos falsos.</small>
+</div>
+<div class="card"><div class="lin">Eventos</div><div id="log"></div></div>
+</main><script>
+const $=id=>document.getElementById(id);const hist=[];let ultimo=null,arrastando=false;
+function log(t){const d=new Date().toLocaleTimeString();$('log').insertAdjacentHTML('afterbegin','<div>'+d+' — '+t+'</div>')}
+function desenha(){const c=$('g'),x=c.getContext('2d'),W=c.width,H=c.height,M=3;
+x.clearRect(0,0,W,H);const y=v=>H-Math.min(v,M)/M*(H-8)-4;
+x.setLineDash([6,6]);x.strokeStyle='#9FB0C8';x.beginPath();x.moveTo(0,y(1));x.lineTo(W,y(1));x.stroke();x.setLineDash([]);
+x.strokeStyle='#3DDC97';x.lineWidth=2;x.beginPath();hist.forEach((v,i)=>{const px=i*W/119;i?x.lineTo(px,y(v)):x.moveTo(px,y(v))});x.stroke()}
+async function atualiza(){try{const r=await fetch('/status');const s=await r.json();
+const e=$('estado');
+if(s.contagem>0){e.className='cal';e.textContent='Saia da cozinha: '+s.contagem+' s'}
+else if(s.calibrando){e.className='cal';e.textContent='Calibrando… '+s.cal_restante+' s'}
+else{e.className=s.movimento?'mov':'';e.textContent=s.movimento?'MOVIMENTO':'Parado'}
+const est=s.contagem>0?'contagem':s.calibrando?'cal':s.movimento?'mov':'parado';
+if(est!==ultimo){if(est==='mov')log('movimento detectado');else if(est==='parado'&&ultimo==='mov')log('parado');else if(est==='parado'&&ultimo==='cal')log('calibração concluída');else if(est==='cal')log('calibrando');ultimo=est}
+$('score').textContent=s.score.toFixed(3);$('rssi').textContent=s.rssi+' dBm';$('pps').textContent=s.pps;
+$('canal').textContent=s.canal;$('ev').textContent=s.eventos;
+if(!arrastando){$('fator').value=s.fator;$('fv').textContent=s.fator.toFixed(1)}
+if(!s.calibrando&&!(s.contagem>0)){hist.push(s.score);if(hist.length>120)hist.shift();desenha()}
+}catch(e){$('estado').textContent='Sem conexão com a placa'}}
+$('bcal').onclick=()=>{fetch('/calibrar?atraso=10');log('calibração agendada')};
+$('bagora').onclick=()=>{fetch('/calibrar?atraso=0')};
+$('fator').oninput=e=>{arrastando=true;$('fv').textContent=(+e.target.value).toFixed(1)};
+$('fator').onchange=e=>{fetch('/fator?v='+e.target.value).then(()=>{arrastando=false});log('sensibilidade '+e.target.value)};
+setInterval(atualiza,500);atualiza();
+</script></body></html>)HTML";
+
+void rotaStatus() {
+  uint32_t agora = millis();
+  int contagem = 0;
+  if (calibAgendadaPara && (int32_t)(calibAgendadaPara - agora) > 0)
+    contagem = (calibAgendadaPara - agora + 999) / 1000;
+  int calRestante = 0;
+  if (calibrando) {
+    int32_t r = (int32_t)(inicioCalib + CALIBRACAO_MS - agora);
+    calRestante = r > 0 ? (r + 999) / 1000 : 0;
+  }
+  char json[320];
+  snprintf(json, sizeof(json),
+    "{\"movimento\":%s,\"calibrando\":%s,\"contagem\":%d,\"cal_restante\":%d,"
+    "\"score\":%.4f,\"fator\":%.2f,\"rssi\":%d,\"canal\":%d,\"pps\":%lu,"
+    "\"eventos\":%lu,\"uptime_s\":%lu}",
+    movimento ? "true" : "false", calibrando ? "true" : "false", contagem, calRestante,
+    ultimoScore, FATOR_LIMIAR, WiFi.RSSI(), WiFi.channel(), (unsigned long)pacotesPorSeg,
+    (unsigned long)eventosMovimento, (unsigned long)(agora / 1000));
+  web.send(200, "application/json", json);
+}
+
+void rotaCalibrar() {
+  int atraso = web.hasArg("atraso") ? web.arg("atraso").toInt() : 10;
+  if (atraso < 0) atraso = 0;
+  if (atraso > 120) atraso = 120;
+  if (atraso == 0) comecarCalibracao();
+  else {
+    calibAgendadaPara = millis() + atraso * 1000UL;
+    if (calibAgendadaPara == 0) calibAgendadaPara = 1;
+    Serial.printf("[CAL] agendada para daqui a %d s\n", atraso);
+  }
+  web.send(200, "text/plain", "ok");
+}
+
+void rotaFator() {
+  if (web.hasArg("v")) definirFator(web.arg("v").toFloat());
+  web.send(200, "text/plain", "ok");
+}
+
+void iniciarWeb() {
+  web.on("/", []() { web.send_P(200, "text/html; charset=utf-8", PAGINA); });
+  web.on("/status", rotaStatus);
+  web.on("/calibrar", rotaCalibrar);
+  web.on("/fator", rotaFator);
+  web.begin();
+  if (MDNS.begin(NOME_REDE)) MDNS.addService("http", "tcp", 80);
+  Serial.printf("[WEB] painel em http://%s/  ou  http://%s.local/\n",
+                WiFi.localIP().toString().c_str(), NOME_REDE);
+}
+
+void iniciarOta() {
+  ArduinoOTA.setHostname(NOME_REDE);
+  ArduinoOTA.setPassword(OTA_SENHA);
+  ArduinoOTA.onStart([]() { if (pingHandle) esp_ping_stop(pingHandle); esp_wifi_set_csi(false); });
+  ArduinoOTA.begin();
+}
+
 // ---------- setup / loop ----------
 void setup() {
   Serial.begin(115200);
   delay(1500);
-  Serial.println("\n=== SONEH Sense v1.1 ===");
+  Serial.println("\n=== SONEH Sense v1.2 ===");
 
 #if USAR_ANTENA_EXTERNA
   // XIAO ESP32-C6: GPIO3 LOW liga a chave de RF, GPIO14 HIGH seleciona a antena externa
@@ -233,19 +381,19 @@ void setup() {
   pinMode(14, OUTPUT); digitalWrite(14, HIGH);
 #endif
 
+  prefs.begin("sense", false);
+  FATOR_LIMIAR = prefs.getFloat("fator", FATOR_PADRAO);
+
   filaCsi = xQueueCreate(256, sizeof(float));
 
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);              // sem economia de energia: CSI constante
-  // Força Wi-Fi 4 (802.11 b/g/n): com Wi-Fi 6 o roteador responde em formato HE
-  // e o CSI HT20 configurado abaixo não é capturado.
+  WiFi.setSleep(false);
+  // Força Wi-Fi 4 (b/g/n): com Wi-Fi 6 o CSI HT20 não é capturado
   esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
-  // Procura em todos os canais e conecta no ponto de acesso com sinal MAIS FORTE
-  // (o padrão conecta no primeiro que encontrar, mesmo que seja o mais longe).
+  // Conecta no ponto de acesso com sinal MAIS FORTE (importante em rede mesh)
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
   WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
 
-  // Lista todos os roteadores com o nosso SSID (útil em rede mesh)
   int n = WiFi.scanNetworks();
   Serial.printf("[SCAN] %d redes encontradas. Pontos de acesso de \"%s\":\n", n, WIFI_SSID);
   for (int i = 0; i < n; i++) {
@@ -275,13 +423,14 @@ void setup() {
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(aoReceberMqtt);
 
+  iniciarWeb();
+  iniciarOta();
   if (!iniciarCsi()) Serial.println("[CSI] ERRO: CSI não habilitado neste core");
   iniciarPing();
   comecarCalibracao();
 }
 
 void loop() {
-  // reconexão de Wi-Fi
   if (WiFi.status() != WL_CONNECTED) {
     static uint32_t t = 0;
     if (millis() - t > 5000) { t = millis(); WiFi.reconnect(); }
@@ -289,17 +438,22 @@ void loop() {
     return;
   }
 
+  web.handleClient();
+  ArduinoOTA.handle();
   garantirMqtt();
   mqtt.loop();
 
-  // diagnóstico a cada 2 s: mostra se o CSI está chegando
+  // contagem regressiva da calibração pedida pelo celular
+  if (calibAgendadaPara && (int32_t)(millis() - calibAgendadaPara) >= 0) comecarCalibracao();
+
+  // diagnóstico a cada 2 s
   static uint32_t ultimoDiag = 0;
   if (millis() - ultimoDiag >= 2000) {
     ultimoDiag = millis();
+    pacotesPorSeg = csiAceitos / 2;
     Serial.printf("[DIAG] csi_total=%lu csi_do_ap=%lu aceitos=%lu len=%d rssi=%d canal=%d %s\n",
                   (unsigned long)csiTotal, (unsigned long)csiDoAp, (unsigned long)csiAceitos,
-                  lenAlvo, WiFi.RSSI(), WiFi.channel(),
-                  calibrando ? "(calibrando)" : "");
+                  lenAlvo, WiFi.RSSI(), WiFi.channel(), calibrando ? "(calibrando)" : "");
     csiTotal = csiDoAp = csiAceitos = 0;
   }
 
@@ -322,12 +476,12 @@ void loop() {
     if (calibrando) {
       calSoma += v; calSoma2 += (double)v * v; calN++;
       if (millis() - inicioCalib >= CALIBRACAO_MS && calN > 50) {
-        double media = calSoma / calN;
-        double desvio = sqrt(fmax(0.0, calSoma2 / calN - media * media));
-        limiar = fmax(LIMIAR_MINIMO, media + FATOR_LIMIAR * desvio);
+        calMedia = calSoma / calN;
+        calDesvio = sqrt(fmax(0.0, calSoma2 / calN - calMedia * calMedia));
+        recalcularLimiar();
         calibrando = false;
-        Serial.printf("[CAL] pronto: media=%.8f desvio=%.8f limiar=%.8f (%lu amostras)\n",
-                      media, desvio, limiar, calN);
+        Serial.printf("[CAL] pronto: media=%.8f desvio=%.8f limiar=%.8f fator=%.1f (%lu amostras)\n",
+                      calMedia, calDesvio, limiar, FATOR_LIMIAR, (unsigned long)calN);
       }
       continue;
     }
@@ -338,18 +492,19 @@ void loop() {
   if (calibrando) return;
 
   bool novo = (millis() - ultimoMovimento) < SEGURA_MS;
-  float score = limiar > 0 ? ultimaVariancia / limiar : 0;
+  ultimoScore = limiar > 0 ? ultimaVariancia / limiar : 0;
 
   if (novo != movimento) {
     movimento = novo;
-    Serial.printf("[ESTADO] %s (score %.2f)\n", movimento ? "MOVIMENTO" : "parado", score);
-    publicar(score);
+    if (movimento) eventosMovimento++;
+    Serial.printf("[ESTADO] %s (score %.2f)\n", movimento ? "MOVIMENTO" : "parado", ultimoScore);
+    publicar(ultimoScore);
     ultimaPublicacao = millis();
   } else if (millis() - ultimaPublicacao >= PUBLICA_MS) {
-    publicar(score);
+    publicar(ultimoScore);
     ultimaPublicacao = millis();
-    // formato compatível com o Serial Plotter da Arduino IDE
-    Serial.printf("score:%.3f limiar:1.0 pacotes_s:%lu\n", score, pacotes * 1000 / PUBLICA_MS);
+    Serial.printf("score:%.3f limiar:1.0 pacotes_s:%lu\n", ultimoScore,
+                  (unsigned long)(pacotes * 1000 / PUBLICA_MS));
     pacotes = 0;
   }
 }
