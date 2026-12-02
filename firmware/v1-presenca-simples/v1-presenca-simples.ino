@@ -395,27 +395,42 @@ void setup() {
   WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
 
   int n = WiFi.scanNetworks();
+  int32_t canalFixo = 0;
   Serial.printf("[SCAN] %d redes encontradas. Pontos de acesso de \"%s\":\n", n, WIFI_SSID);
   for (int i = 0; i < n; i++) {
     if (WiFi.SSID(i) == WIFI_SSID) {
       Serial.printf("[SCAN]   BSSID %s  canal %2ld  RSSI %4ld dBm\n",
                     WiFi.BSSIDstr(i).c_str(), (long)WiFi.channel(i), (long)WiFi.RSSI(i));
+      if (WiFi.BSSIDstr(i).equalsIgnoreCase(BSSID_FIXO)) canalFixo = WiFi.channel(i);
     }
   }
   WiFi.scanDelete();
 
   uint8_t bssid[6];
   unsigned int b[6];
-  if (strlen(BSSID_FIXO) == 17 &&
-      sscanf(BSSID_FIXO, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
+  bool fixo = strlen(BSSID_FIXO) == 17 && canalFixo > 0 &&
+      sscanf(BSSID_FIXO, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6;
+  if (fixo) {
     for (int i = 0; i < 6; i++) bssid[i] = (uint8_t)b[i];
-    Serial.printf("[WiFi] preso no BSSID %s\n", BSSID_FIXO);
-    WiFi.begin(WIFI_SSID, WIFI_PASS, 0, bssid);
+    Serial.printf("[WiFi] preso no BSSID %s (canal %ld)\n", BSSID_FIXO, (long)canalFixo);
+    WiFi.begin(WIFI_SSID, WIFI_PASS, canalFixo, bssid);
   } else {
+    if (strlen(BSSID_FIXO)) Serial.println("[WiFi] BSSID fixo não encontrado no scan, usando automático");
     WiFi.begin(WIFI_SSID, WIFI_PASS);
   }
   Serial.print("[WiFi] conectando");
-  while (WiFi.status() != WL_CONNECTED) { delay(300); Serial.print("."); }
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(300); Serial.print(".");
+    if (fixo && millis() - t0 > 20000) {          // não conectou no fixo: cai para automático
+      Serial.println("\n[WiFi] BSSID fixo não aceitou a conexão, tentando automático");
+      fixo = false;
+      WiFi.disconnect();
+      delay(200);
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+      t0 = millis();
+    }
+  }
   Serial.printf("\n[WiFi] IP %s canal %d RSSI %d BSSID %s\n",
                 WiFi.localIP().toString().c_str(), WiFi.channel(), WiFi.RSSI(),
                 WiFi.BSSIDstr().c_str());
