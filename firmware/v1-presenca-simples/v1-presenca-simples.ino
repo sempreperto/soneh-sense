@@ -44,6 +44,10 @@ const char* TOPICO_MOTION = "soneh/cozinha/csi/motion";
 const char* TOPICO_STATUS = "soneh/cozinha/csi/status";
 const char* TOPICO_CMD    = "soneh/cozinha/csi/cmd";
 
+// Para prender a placa num roteador específico da malha (ex.: o de casa, não o da casa da mãe),
+// copie aqui o BSSID que aparece na lista [SCAN] do Serial Monitor. Deixe "" para automático.
+const char* BSSID_FIXO = "";         // exemplo: "AA:BB:CC:DD:EE:FF"
+
 #define USAR_ANTENA_EXTERNA 1        // 1 = antena U.FL da XIAO, 0 = antena interna
 
 const uint32_t PING_INTERVALO_MS = 20;   // ~50 pacotes CSI por segundo
@@ -240,11 +244,33 @@ void setup() {
   // (o padrão conecta no primeiro que encontrar, mesmo que seja o mais longe).
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
   WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+  // Lista todos os roteadores com o nosso SSID (útil em rede mesh)
+  int n = WiFi.scanNetworks();
+  Serial.printf("[SCAN] %d redes encontradas. Pontos de acesso de \"%s\":\n", n, WIFI_SSID);
+  for (int i = 0; i < n; i++) {
+    if (WiFi.SSID(i) == WIFI_SSID) {
+      Serial.printf("[SCAN]   BSSID %s  canal %2ld  RSSI %4ld dBm\n",
+                    WiFi.BSSIDstr(i).c_str(), (long)WiFi.channel(i), (long)WiFi.RSSI(i));
+    }
+  }
+  WiFi.scanDelete();
+
+  uint8_t bssid[6];
+  unsigned int b[6];
+  if (strlen(BSSID_FIXO) == 17 &&
+      sscanf(BSSID_FIXO, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
+    for (int i = 0; i < 6; i++) bssid[i] = (uint8_t)b[i];
+    Serial.printf("[WiFi] preso no BSSID %s\n", BSSID_FIXO);
+    WiFi.begin(WIFI_SSID, WIFI_PASS, 0, bssid);
+  } else {
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+  }
   Serial.print("[WiFi] conectando");
   while (WiFi.status() != WL_CONNECTED) { delay(300); Serial.print("."); }
-  Serial.printf("\n[WiFi] IP %s canal %d RSSI %d\n",
-                WiFi.localIP().toString().c_str(), WiFi.channel(), WiFi.RSSI());
+  Serial.printf("\n[WiFi] IP %s canal %d RSSI %d BSSID %s\n",
+                WiFi.localIP().toString().c_str(), WiFi.channel(), WiFi.RSSI(),
+                WiFi.BSSIDstr().c_str());
 
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(aoReceberMqtt);
