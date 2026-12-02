@@ -1,0 +1,166 @@
+[
+  {
+    "id": "tab_sense_luz",
+    "type": "tab",
+    "label": "SONEH Sense → Luz da cozinha",
+    "disabled": false,
+    "info": "O SONEH Sense publica em soneh/cozinha/csi/motion. Este fluxo liga a luz da cozinha via jarvis/cozinha/luz/comando e apaga após alguns minutos sem movimento. Ajustes no início do nó de função."
+  },
+  {
+    "id": "broker_sense_luz",
+    "type": "mqtt-broker",
+    "name": "Mosquitto jarvis",
+    "broker": "IP_DO_BROKER_MQTT",
+    "port": "1883",
+    "clientid": "nodered-sense-luz",
+    "autoConnect": true,
+    "usetls": false,
+    "protocolVersion": "4",
+    "keepalive": "60",
+    "cleansession": true
+  },
+  {
+    "id": "in_sense",
+    "type": "mqtt in",
+    "z": "tab_sense_luz",
+    "name": "SONEH Sense motion",
+    "topic": "soneh/cozinha/csi/motion",
+    "qos": "0",
+    "datatype": "json",
+    "broker": "broker_sense_luz",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 160,
+    "y": 100,
+    "wires": [
+      [
+        "fn_luz"
+      ]
+    ]
+  },
+  {
+    "id": "fn_luz",
+    "type": "function",
+    "z": "tab_sense_luz",
+    "name": "Movimento → luz (apaga após X min)",
+    "func": "// ===== AJUSTES =====\nconst CANAL = 1;                // relé da luz (1 = rele1, 2 = rele2)\nconst MINUTOS_APAGAR = 3;       // apaga após X minutos sem movimento\nconst SO_A_NOITE = false;       // true = só acende entre NOITE_INICIO e NOITE_FIM\nconst NOITE_INICIO = 18;        // hora (0-23)\nconst NOITE_FIM = 6;            // hora (0-23)\nconst INTERVALO_MIN_MS = 5000;  // o firmware da luz rejeita comandos muito próximos\nconst SOURCE = \"soneh_sense\";   // se o ESP32 rejeitar, troque para \"jarvis_server\"\n// ====================\n\nconst p = msg.payload || {};\nconst st = (txt, cor) => node.status({ fill: cor, shape: \"dot\", text: txt });\n\nfunction noite() {\n    const h = new Date().getHours();\n    return NOITE_INICIO > NOITE_FIM ? (h >= NOITE_INICIO || h < NOITE_FIM)\n                                    : (h >= NOITE_INICIO && h < NOITE_FIM);\n}\n\nfunction enviar(acao) {\n    const agora = Date.now();\n    const espera = Math.max(0, (context.get(\"ultimoEnvio\") || 0) + INTERVALO_MIN_MS - agora);\n    const pend = context.get(\"pendente\");\n    if (pend) clearTimeout(pend);\n    context.set(\"pendente\", setTimeout(() => {\n        context.set(\"pendente\", null);\n        context.set(\"ultimoEnvio\", Date.now());\n        node.send({ payload: {\n            action: acao, source: SOURCE, canal: CANAL,\n            commandId: \"sense-\" + acao + \"-\" + Date.now()\n        }});\n    }, espera));\n}\n\nif (p.state !== \"motion\") {\n    st((context.get(\"acesa\") ? \"acesa\" : \"apagada\") + \" | score \" + Number(p.score || 0).toFixed(2),\n       context.get(\"acesa\") ? \"yellow\" : \"grey\");\n    return null;\n}\n\nif (SO_A_NOITE && !noite() && !context.get(\"acesa\")) {\n    st(\"movimento (de dia, não acende)\", \"blue\");\n    return null;\n}\n\nconst t = context.get(\"timer\");\nif (t) clearTimeout(t);\n\nif (!context.get(\"acesa\")) {\n    context.set(\"acesa\", true);\n    enviar(\"ligar\");\n}\nst(\"MOVIMENTO | score \" + Number(p.score || 0).toFixed(2), \"green\");\n\ncontext.set(\"timer\", setTimeout(() => {\n    context.set(\"acesa\", false);\n    context.set(\"timer\", null);\n    enviar(\"desligar\");\n    st(\"apagada (sem movimento)\", \"grey\");\n}, MINUTOS_APAGAR * 60 * 1000));\n\nreturn null;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "[\"timer\",\"pendente\"].forEach(k => { const t = context.get(k); if (t) clearTimeout(t); });",
+    "libs": [],
+    "x": 440,
+    "y": 100,
+    "wires": [
+      [
+        "out_luz",
+        "dbg_cmd"
+      ]
+    ]
+  },
+  {
+    "id": "out_luz",
+    "type": "mqtt out",
+    "z": "tab_sense_luz",
+    "name": "jarvis/cozinha/luz/comando",
+    "topic": "jarvis/cozinha/luz/comando",
+    "qos": "1",
+    "retain": "false",
+    "broker": "broker_sense_luz",
+    "x": 760,
+    "y": 100,
+    "wires": []
+  },
+  {
+    "id": "dbg_cmd",
+    "type": "debug",
+    "z": "tab_sense_luz",
+    "name": "comando enviado",
+    "active": true,
+    "tosidebar": true,
+    "complete": "payload",
+    "x": 740,
+    "y": 160,
+    "wires": []
+  },
+  {
+    "id": "in_resp",
+    "type": "mqtt in",
+    "z": "tab_sense_luz",
+    "name": "resposta do ESP32 da luz",
+    "topic": "jarvis/resp/cozinha_luz",
+    "qos": "0",
+    "datatype": "auto-detect",
+    "broker": "broker_sense_luz",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 170,
+    "y": 240,
+    "wires": [
+      [
+        "dbg_resp"
+      ]
+    ]
+  },
+  {
+    "id": "dbg_resp",
+    "type": "debug",
+    "z": "tab_sense_luz",
+    "name": "resposta (executado/rejeitado)",
+    "active": true,
+    "tosidebar": true,
+    "complete": "payload",
+    "x": 470,
+    "y": 240,
+    "wires": []
+  },
+  {
+    "id": "inj_lig",
+    "type": "inject",
+    "z": "tab_sense_luz",
+    "name": "Teste: ligar",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "payload": "{\"action\":\"ligar\",\"source\":\"soneh_sense\",\"commandId\":\"sense-teste-ligar\",\"canal\":1}",
+    "payloadType": "json",
+    "repeat": "",
+    "once": false,
+    "x": 450,
+    "y": 320,
+    "wires": [
+      [
+        "out_luz"
+      ]
+    ]
+  },
+  {
+    "id": "inj_des",
+    "type": "inject",
+    "z": "tab_sense_luz",
+    "name": "Teste: desligar",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "payload": "{\"action\":\"desligar\",\"source\":\"soneh_sense\",\"commandId\":\"sense-teste-desligar\",\"canal\":1}",
+    "payloadType": "json",
+    "repeat": "",
+    "once": false,
+    "x": 460,
+    "y": 370,
+    "wires": [
+      [
+        "out_luz"
+      ]
+    ]
+  }
+]
